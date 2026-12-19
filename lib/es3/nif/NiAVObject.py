@@ -134,7 +134,7 @@ class NiAVObject(NiObjectNET):
         yield from (child for child in self.children if isinstance(child, cls))
 
     def descendants(self, breadth_first: bool = False) -> Iterator[NiAVObject]:
-        queue: deque[NiAVObject] = deque(child for child in self.children if child is not None)
+        queue: deque[NiAVObject] = deque(child for child in reversed(self.children) if child is not None)
         while queue:
             node = queue.pop()
             yield node
@@ -146,7 +146,9 @@ class NiAVObject(NiObjectNET):
     def descendants_pairs(self, breadth_first: bool = False) -> Iterator[tuple[NiAVObject, NiAVObject]]:
         """Similar to descendants, but yielding pairs of (parent, node)."""
 
-        queue: deque[tuple[NiAVObject, NiAVObject]] = deque((self, child) for child in self.children if child is not None)
+        queue: deque[tuple[NiAVObject, NiAVObject]] = deque(
+            (self, child) for child in reversed(self.children) if child is not None
+        )
         while queue:
             parent, node = queue.pop()
             yield parent, node

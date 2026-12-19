@@ -305,7 +305,7 @@ class ObjectPanel(bpy.types.Panel):
 
         target = switch.mw.switch_active_child
         if target is not None and active == -1:
-            box.label(text=f"'{target.name}' is no longer a child; exports as None", icon="INFO")
+            box.label(text=f"'{target.name}' is no longer a child and exports as None", icon="INFO")
 
     @staticmethod
     def draw_options(context, box):
