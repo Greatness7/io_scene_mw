@@ -18,7 +18,7 @@ from es3 import nif
 from es3.utils.math import ID44, compose, decompose
 
 from .. import nif_switch
-from . import export_animation, export_geometry, export_materials, export_skeletons
+from . import export_animation, export_geometry, export_heads, export_materials, export_skeletons
 from .bone_axes import export_axis_correction
 from .options import ExportOptions
 from .records import (
@@ -468,6 +468,11 @@ class Exporter:
             no_transforms = np.allclose(roots[0].matrix_local, ID44, rtol=0, atol=1e-4)
             if no_transforms or self.options.preserve_root_transforms:
                 root = self.outputs[roots[0]]
+
+        # character heads keep the vanilla layout, a plain root node, for the engine's lip-sync
+        head_text_keys = export_heads.find_head_text_keys(root)
+        if head_text_keys is not None:
+            return export_heads.prepare_head_root(root, *head_text_keys, file_name, self.warn)
 
         # if there are controllers but no text keys, we'll wrap in a NiBSAnimationNode
         needs_animation_node = False
