@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, cast
 
+import numpy as np
+
 from ..utils.children import ChildrenView
 from ..utils.math import ID44, allclose, la
 from ..utils.typing import *
@@ -25,6 +27,43 @@ if TYPE_CHECKING:
     from ..utils.math import FloatArray
     from .NiBinaryStream import NiBinaryStream
     from .NiGeometry import NiGeometry
+    from .NiSkinDataBoneData import NiSkinDataBoneData
+
+# bind pose disagreements below this many units are noise
+_BIND_TOLERANCE = 0.01
+
+
+def _is_helper(mesh: NiGeometry) -> bool:
+    """Shadow and quad patch meshes only carry pose information, they are never seen."""
+    return mesh.is_shadow or mesh.name.lower().startswith("tri quadpatch")
+
+
+class _BoneUser:
+    """One skinned mesh's use of a bone, and the bone pose that leaves that mesh as authored."""
+
+    def __init__(self, mesh: NiGeometry, data: NiSkinDataBoneData, skin_to_root: FloatArray) -> None:
+        self.mesh = mesh
+        self.data = data
+        self.skin_to_root = skin_to_root
+        self.bind: FloatArray = skin_to_root @ la.inv(data.matrix)
+
+    def displacement(self, pose: FloatArray) -> float:
+        """The largest weighted distance a vertex moves if the bone sits at `pose` (relative to the root)."""
+        if self.mesh.data is None:
+            return 0.0
+
+        indices = self.data.vertex_weights["f0"]
+        weights = self.data.vertex_weights["f1"]
+        valid = indices < len(self.mesh.data.vertices)
+        if not valid.any():
+            return 0.0
+
+        vertices = self.mesh.data.vertices[indices[valid]]
+        homogeneous = np.c_[vertices, np.ones(len(vertices))]
+        matrix = la.inv(self.skin_to_root) @ pose @ self.data.matrix
+        moved = cast("FloatArray", homogeneous @ matrix.T)  # pyright: ignore[reportUnknownMemberType]
+        distance = la.norm(moved[:, :3] - vertices, axis=1)  # pyright: ignore[reportUnknownMemberType]
+        return float(np.max(weights[valid] * distance))  # pyright: ignore[reportUnknownMemberType]
 
 
 class NiNode(NiAVObject):
@@ -187,37 +226,39 @@ class NiNode(NiAVObject):
             mesh.apply_skin(keep_skins)
 
     def calc_bone_bind_poses(self) -> dict[NiAVObject, FloatArray]:
-        """TODO
+        """Pick one bind pose per bone, relative to this node.
+
+        Every skinned mesh carries its own bind pose for the bones it uses, and they can disagree. Each bone
+        takes the candidate that moves the most weighted vertex the least over the meshes using it. Shadow and
+        quad patch meshes are hidden helpers, so they only decide bones that no visible mesh uses.
+
+        TODO
         handle bones without defined bind poses
         e.g. any Bip01 stuffs unused in rigging
         """
-        temps: dict[NiGeometry, dict[NiAVObject | None, FloatArray]] = {}
-        binds: dict[NiAVObject | None, FloatArray] = {}
+        users: dict[NiAVObject, list[_BoneUser]] = {}
 
         # collect bind positions
         for mesh in self.skinned_meshes():
-            matrix = mesh.matrix_relative_to(self)
-            temps[mesh] = {bone: matrix @ la.inv(data.matrix) for bone, data in mesh.bone_influences}
+            # use the skin's own frame, the one apply_skin and the engine use, not the mesh node's transform
+            assert mesh.skin is not None and mesh.skin.root is not None and mesh.skin.data is not None
+            skin_to_root = mesh.skin.root.matrix_relative_to(self) @ la.inv(mesh.skin.data.matrix)
 
-        # bind position priority
-        def sorter(items: tuple[NiGeometry, dict[NiAVObject | None, FloatArray]]) -> tuple[int, int]:
-            node, data = items
-            # give shadow meshes preference as they tend to encompass the entire skeleton
-            return int(node.is_shadow), len(data)  # else bones with more users gets prio
+            for bone, data in mesh.bone_influences:
+                if bone is not None:
+                    users.setdefault(bone, []).append(_BoneUser(mesh, data, skin_to_root))
 
-        # process bind positions
-        for mesh, data in sorted(temps.items(), key=sorter, reverse=True):
-            # compare with previously seen bones
-            for bone in data.keys() & binds.keys():
-                diff = la.solve(data[bone], binds[bone])
+        binds: dict[NiAVObject, FloatArray] = {}
+        for bone, bone_users in users.items():
+            deciding = [user for user in bone_users if not _is_helper(user.mesh)] or bone_users
+            binds[bone] = min(
+                (user.bind for user in deciding),
+                key=lambda bind: round(max(user.displacement(bind) for user in deciding), 4),  # ties go to the first
+            )
 
-                # do the bind positions coincide
-                if not allclose(diff, ID44, rtol=0, atol=0.001):
-                    print(f"MISMATCHED BINDPOSES: {bone} vs {mesh}")
-                    # print(diff)
-                    break
-            else:
-                binds.update(data)
+            for user in bone_users:
+                if (moved := user.displacement(binds[bone])) > _BIND_TOLERANCE:
+                    print(f"MISMATCHED BINDPOSES: {bone} moves {user.mesh} by up to {moved:.3f}")
 
         # use hierarchical order
         return {bone: binds[bone] for bone in self.descendants() if bone in binds}
