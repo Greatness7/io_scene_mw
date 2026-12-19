@@ -10,6 +10,16 @@ from ..nif_shader import NodeTreeWrapper, clamp_factor_sockets, get_current_mw_s
 ALPHA_MODE_MASK = 0x1DFE
 ALPHA_FLAGS_DEFAULT = 0x10EC
 
+# The four explicit depth modes use the low two NiZBufferProperty bits.
+DEPTH_INHERIT = 4
+DEPTH_ITEMS = (
+    ("INHERIT", "Inherit", "Use the parent or game settings without exporting a depth property", DEPTH_INHERIT),
+    ("TEST_WRITE", "Test and Write", "Hide behind nearer surfaces and block farther surfaces drawn later", 3),
+    ("TEST_ONLY", "Test Only", "Hide behind nearer surfaces without blocking surfaces drawn later", 1),
+    ("WRITE_ONLY", "Write Only", "Draw over nearer surfaces and block farther surfaces drawn later", 2),
+    ("IGNORE", "Disabled", "Draw over nearer surfaces without blocking surfaces drawn later", 0),
+)
+
 
 def enum_items(enum, labels):
     """Enum items keyed by member name; `labels` maps each member to its (label, description)."""
@@ -247,6 +257,13 @@ class MaterialProperties(bpy.types.PropertyGroup, NodeTreeWrapper):
         min=0,
         max=0xFFFF,
         default=ALPHA_FLAGS_DEFAULT,
+    )
+    depth_flags: bpy.props.IntProperty(
+        name="Depth Flags",
+        min=0,
+        max=0xFFFF,
+        default=0x0003,  # Morrowind's world objects start with depth testing and writing enabled.
+        options=set(),
     )
     shine: bpy.props.FloatProperty()
 
@@ -500,5 +517,34 @@ class MaterialProperties(bpy.types.PropertyGroup, NodeTreeWrapper):
         description="Draw this material's geometry without sorting it against other transparent geometry",
         get=get_no_sort,
         set=set_no_sort,
+        options=set(),
+    )
+
+    # Depth
+    use_depth_override: bpy.props.BoolProperty(
+        name="Override Depth",
+        options=set(),
+    )
+
+    @property
+    def exported_depth_flags(self):
+        # An explicit zero turns both operations off. Only an absent property inherits.
+        return self.depth_flags if self.use_depth_override else None
+
+    def get_depth_mode(self):
+        return self.depth_flags & 0x0003 if self.use_depth_override else DEPTH_INHERIT
+
+    def set_depth_mode(self, value):
+        self.use_depth_override = value != DEPTH_INHERIT
+        if self.use_depth_override:
+            self.depth_flags = set_bit_field(self.depth_flags, value, 0x0003, 0)
+
+    depth_mode: bpy.props.EnumProperty(
+        name="Depth",
+        description="How surfaces overlap in Morrowind. This setting does not affect the Blender viewport",
+        items=DEPTH_ITEMS,
+        default="INHERIT",
+        get=get_depth_mode,
+        set=set_depth_mode,
         options=set(),
     )

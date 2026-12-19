@@ -52,6 +52,8 @@ class MaterialPanelSettings(bpy.types.Panel, MaterialSubPanelBase):
         self.draw_color_section(this, ob)
         self.draw_alpha_section(this, ob)
 
+        self.layout.prop(this, "depth_mode")
+
     def draw_color_section(self, this, ob):
         column = self.layout.column(align=True)
 

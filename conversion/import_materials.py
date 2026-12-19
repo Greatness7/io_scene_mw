@@ -37,13 +37,16 @@ def import_material(source_shape, properties, target_object, ctx: ImportMaterial
     ni_stencil = properties.get(nif.NiStencilProperty)
     ni_texture = properties.get(nif.NiTexturingProperty)
     ni_wireframe = properties.get(nif.NiWireframeProperty)
-    if (ni_texture is None) and len(source_shape.data.vertex_colors):
+    ni_depth = properties.get(nif.NiZBufferProperty)
+    depth_flags = ni_depth.flags if ni_depth is not None else None
+    use_vertex_colors = bool(len(source_shape.data.vertex_colors))
+    if (ni_texture is None) and use_vertex_colors:
         ni_texture = nif.NiTexturingProperty()
     if ni_wireframe and ni_wireframe.wireframe:
         target_object.display_type = "WIRE"
 
     name = calc_name_from_textures(ni_texture, ctx.options)
-    if apply_existing_material(name, ni_alpha, source_shape, target_object, ctx.options):
+    if apply_existing_material(name, ni_alpha, depth_flags, target_object, ctx.options, use_vertex_colors):
         return
 
     props_hash = (
@@ -66,6 +69,9 @@ def import_material(source_shape, properties, target_object, ctx: ImportMaterial
     assert bl_prop is not None
     if ni_alpha:
         create_alpha_property(bl_prop, ni_alpha)
+    if ni_depth is not None:
+        bl_prop.use_depth_override = True
+        bl_prop.depth_flags = ni_depth.flags
     if ni_material:
         create_material_property(bl_prop, ni_material, ctx)
     if ni_stencil:
@@ -164,11 +170,17 @@ def calc_name_from_textures(ni_prop, options: ImportOptions) -> str:
     return " | ".join(f"{key.rpartition('_')[0]}:{value}" for key, value in names.items())
 
 
-def apply_existing_material(name, ni_alpha, source_shape, target_object, options: ImportOptions):
+def apply_existing_material(
+    name,
+    ni_alpha,
+    depth_flags: int | None,
+    target_object,
+    options: ImportOptions,
+    use_vertex_colors: bool,
+):
     if not options.use_existing_materials:
         return
 
-    use_vertex_colors = bool(len(source_shape.data.vertex_colors))
     base_name, index = name, 0
     while True:
         try:
@@ -177,7 +189,11 @@ def apply_existing_material(name, ni_alpha, source_shape, target_object, options
         except (LookupError, TypeError):
             break
 
-        if bl_prop.use_vertex_colors == use_vertex_colors and alpha_matches(bl_prop, ni_alpha):
+        if (
+            bl_prop.use_vertex_colors == use_vertex_colors
+            and bl_prop.exported_depth_flags == depth_flags
+            and alpha_matches(bl_prop, ni_alpha)
+        ):
             link_object_material(target_object, bl_prop.material)
             return True
 

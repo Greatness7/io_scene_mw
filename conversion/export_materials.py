@@ -54,6 +54,9 @@ def export_material(material, target_shape, source_object, ctx: ExportMaterialCo
     else:
         create_material_property(target_shape, bl_prop, ctx)
         create_alpha_property(target_shape, bl_prop)
+        # Export-only settings can be stale on the evaluated material after a panel edit.
+        if (depth_flags := material.original.mw.exported_depth_flags) is not None:
+            target_shape.properties.append(nif.NiZBufferProperty(flags=depth_flags))
         create_texturing_property(target_shape, bl_prop, source_object, ctx)
         create_wireframe_property(target_shape, source_object, bl_prop)
         create_stencil_property(target_shape, bl_prop)
