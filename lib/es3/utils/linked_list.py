@@ -30,10 +30,8 @@ class LinkedList(Generic[T]):
         self.name = name
 
     def __iter__(self) -> Iterator[T]:
-        node = self.head
-        while node is not None:
+        for _, node in self.iter_owners():
             yield node
-            node = node.next
 
     def __repr__(self) -> str:
         return repr(list(self))
@@ -134,8 +132,11 @@ class LinkedList(Generic[T]):
         after.next = item
 
     def iter_owners(self) -> Iterator[tuple[object | T, T]]:
+        # A malformed file can link a chain back onto itself, so stop before the first repeat.
+        seen: set[int] = set()
         owner, node = self.owner, self.head
-        while node is not None:
+        while node is not None and id(node) not in seen:
+            seen.add(id(node))
             yield owner, node
             owner, node = node, node.next
 
