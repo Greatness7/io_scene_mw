@@ -441,7 +441,8 @@ def create_morphs(shape: nif.NiTriShape, morphs: ExportMorphBuffers | None, cycl
 
     for i, target in enumerate(controller.data.targets):
         target.key_type = morphs.interpolations[i]
-        target.keys = morphs.keys[i]
+        # A copy per shape: the time scale is applied in place, once per shape.
+        target.keys = morphs.keys[i].copy()
         target.vertices = morphs.targets[i]
 
     shape.controllers.appendleft(controller)
