@@ -26,6 +26,12 @@ ZERO3.setflags(write=False)
 ZERO4 = np.zeros(4, dtype=np.float32)
 ZERO4.setflags(write=False)
 
+ONE4 = np.ones(4, dtype=np.float32)
+ONE4.setflags(write=False)
+
+X_AXIS = np.array((1.0, 0.0, 0.0), dtype=np.float32)
+X_AXIS.setflags(write=False)
+
 ZERO6 = np.zeros(6, dtype=np.float32)
 ZERO6.setflags(write=False)
 

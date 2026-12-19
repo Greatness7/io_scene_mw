@@ -36,13 +36,15 @@ def export_material(material, target_shape, source_object, ctx: ExportMaterialCo
     except TypeError:
         bl_prop = None
 
-    if bl_prop is not None and not bl_prop.use_vertex_colors:
+    # A particle controller writes its colors into this array in game, even
+    # when the Blender material does not display them.
+    if bl_prop is not None and not bl_prop.use_vertex_colors and not isinstance(target_shape, nif.NiParticles):
         with suppress(AttributeError):
             del target_shape.data.vertex_colors
 
     if material in ctx.materials:
         target_shape.properties = list(ctx.materials[material])
-        if bl_prop is not None:
+        if bl_prop is not None and not isinstance(target_shape, nif.NiParticles):
             for slot in bl_prop.texture_slots:
                 export_animation.create_uv_controller(
                     bl_prop, slot, source_object, target_shape, ctx.options, ctx.cycle_type
@@ -128,7 +130,8 @@ def create_texturing_property_map(target_shape, bl_prop, ni_prop, name, source_o
         ni_slot.source.filename = bpy.path.abspath(filepath)
 
     setattr(ni_prop, name, ni_slot)
-    export_animation.create_uv_controller(bl_prop, bl_slot, source_object, target_shape, ctx.options, ctx.cycle_type)
+    if not isinstance(target_shape, nif.NiParticles):
+        export_animation.create_uv_controller(bl_prop, bl_slot, source_object, target_shape, ctx.options, ctx.cycle_type)
 
 
 def create_wireframe_property(target_shape, source_object, bl_prop) -> None:

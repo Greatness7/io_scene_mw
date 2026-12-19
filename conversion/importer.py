@@ -17,7 +17,9 @@ from es3 import nif
 from es3.utils.math import ID44, decompose
 
 from .. import nif_switch
-from . import import_animation, import_geometry, import_materials, import_skeletons
+from ..particles import attributes, graph, initial, runtime as particle_runtime
+from . import import_animation, import_geometry, import_materials, import_particles, import_skeletons
+from .particle_records import clean_inactive_records
 from .bone_axes import import_axis_correction
 from .options import ImportOptions
 from .records import (
@@ -79,6 +81,8 @@ class Importer:
             if isinstance(root, nif.NiObjectNET) and root.name == "":
                 root.name = self.filepath.name
 
+        for controller in data.objects_of_type(nif.NiParticleSystemController):
+            clean_inactive_records(controller, self.runtime.fps, self.runtime.scale_correction)
         data.apply_scale(self.runtime.scale_correction)
         data.apply_time_scale(self.runtime.fps)
 
@@ -107,10 +111,18 @@ class Importer:
         self.world_matrices = import_skeletons.evaluate_node_worlds(self.nodes)
         creation_schedule = self.build_creation_schedule()
 
+        empty_scene = not self.runtime.scene.objects
         # create at frame zero, then return to the current frame
-        with scene_frame_scope(self.runtime.scene, 0):
+        with particle_runtime.suspend_playback(), scene_frame_scope(self.runtime.scene, 0):
             for job in creation_schedule:
                 self.create_job(job)
+
+            # Other animations may extend the timeline during creation. Resolve particle timing
+            # against the final range before any preview captures it.
+            if empty_scene:
+                pools = [self.outputs[node].mw.particles for node in self.nodes if node.role is ImportRole.PARTICLES]
+                import_particles.set_scene_range(self.runtime.scene, data, pools)
+            self.resolve_particle_controllers()
 
             self.resolve_switches()
 
@@ -119,6 +131,9 @@ class Importer:
 
             # Include the active-object change in the frame-restoration evaluation.
             self.runtime.view_layer.objects.active = self.get_root_output(roots)
+
+        # Start controllers at the user's pose after the importer's temporary visit to frame zero.
+        self.refresh_particle_previews()
 
     # RESOLVE
 
@@ -151,6 +166,58 @@ class Importer:
                 queue.extend(new_node(child, node) for child in node.source.children_of_type(nif.NiAVObject))
 
         return root_nodes
+
+    def resolve_particle_controllers(self):
+        """Resolve timing and references to objects and bones created later in the schedule."""
+        scene = self.runtime.scene
+        for node in self.nodes:
+            if node.role is not ImportRole.PARTICLES:
+                continue
+            # a static pool has no controller, and so no emitter
+            controller = import_particles.particle_controller(node.source)
+            if controller is None:
+                continue
+            output = cast(Any, self.outputs[node])
+            prop = output.mw.particles
+            prop.use_scene_range = graph.whole_frame_range(prop) == (scene.frame_start, scene.frame_end)
+            if graph.authored_timing(prop, scene) != graph.default_timing(prop, scene):
+                graph.connect_timing(output.mw.particle_tree)
+            if not prop.use_birth_rate and prop.birth_duration(scene) <= 0:
+                # Keep the emission window closed. The engine calculates the rate before testing the window.
+                prop.use_birth_rate = True
+                prop.birth_rate = 1.0
+                self.warn(f"Particle system '{output.name}': set explicit birth rate to 1/s for a closed emission window")
+            emitter, problem = self.find_particle_emitter(controller.emitter)
+            if isinstance(emitter, bpy.types.PoseBone):
+                prop.emitter = emitter.id_data
+                prop.emitter_bone = emitter.name
+            elif emitter is not None:
+                prop.emitter = emitter
+            else:
+                prop.emitter_problem = problem
+                self.warn(f"Particle system '{output.name}': {problem}")
+
+    def find_particle_emitter(self, emitter_source):
+        """Return the object or pose bone imported for a particle emitter, or None and the reason there is none."""
+        if emitter_source is None:
+            return None, "controller has no emitter"
+        candidates = self.history.get(emitter_source, ())
+        if not candidates:
+            return None, "source emitter was not imported"
+        if len(candidates) > 1:
+            return None, f"source emitter has {len(candidates)} imported occurrences"
+
+        emitter = self.outputs.get(candidates[0])
+        if not isinstance(emitter, (bpy.types.Object, bpy.types.PoseBone)):
+            return None, "source emitter has no object output"
+        return emitter, ""
+
+    def refresh_particle_previews(self):
+        for node in self.nodes:
+            if node.role is ImportRole.PARTICLES:
+                ob = cast(Any, self.outputs[node])
+                particle_runtime.refresh(ob, restart=True)
+                initial.watch(ob)
 
     def resolve_switches(self):
         """Mark imported switch-family nodes and resolve their selections or ranges, once every child object exists."""
@@ -235,6 +302,8 @@ class Importer:
             return self.process_empty(node)
         if source_type is nif.NiTriShape:
             return self.process_mesh(node)
+        if import_particles.is_particle_geometry(node.source):
+            return self.process_particles(node)
         if source_type is nif.RootCollisionNode:
             return self.process_collision(node)
 
@@ -265,6 +334,10 @@ class Importer:
         if skin and skin.root and skin.bones:
             self.bone_candidates[skin.root].update(skin.bones)
 
+        return True
+
+    def process_particles(self, node):
+        node.role = ImportRole.PARTICLES
         return True
 
     def process_collision(self, node):
@@ -356,6 +429,8 @@ class Importer:
             self.create_empty(target)
         elif job.role is ImportRole.MESH:
             self.create_mesh(target)
+        elif job.role is ImportRole.PARTICLES:
+            self.create_particles(target)
         elif job.role is ImportRole.ARMATURE:
             self.create_armature(target, job.owned_bones)
         else:
@@ -407,6 +482,25 @@ class Importer:
         )
 
         return output
+
+    def create_particles(self, node):
+        bl_data = bpy.data.meshes.new(node.name)
+        bl_object = self.create_empty(node, bl_data)
+        import_particles.import_particle_source(bl_object, node.source, self.runtime.fps, self.warn)
+        # Texture slots look up a layer on the source. The sprite buffer owns its own UVs.
+        bl_data.uv_layers.new(name="UVMap")
+        if node.source.data is not None:
+            # a pool keeps its colors in a point attribute, and its UV controllers are reported rather than imported
+            has_colors = attributes.ATTRIBUTE_COLOR in bl_data.attributes
+            import_materials.import_material(
+                node.source,
+                inherited_properties(node),
+                bl_object,
+                self.material_context,
+                particle_colors=has_colors,
+                import_uv_controller=False,
+            )
+        return bl_object
 
     @staticmethod
     def set_node_type(source, output):

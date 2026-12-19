@@ -28,7 +28,15 @@ class ImportMaterialContext:
     animation: ImportAnimationContext
 
 
-def import_material(source_shape, properties, target_object, ctx: ImportMaterialContext) -> None:
+def import_material(
+    source_shape,
+    properties,
+    target_object,
+    ctx: ImportMaterialContext,
+    *,
+    particle_colors: bool = False,
+    import_uv_controller: bool = True,
+) -> None:
     if not properties:
         return
 
@@ -39,20 +47,21 @@ def import_material(source_shape, properties, target_object, ctx: ImportMaterial
     ni_wireframe = properties.get(nif.NiWireframeProperty)
     ni_depth = properties.get(nif.NiZBufferProperty)
     depth_flags = ni_depth.flags if ni_depth is not None else None
-    use_vertex_colors = bool(len(source_shape.data.vertex_colors))
+    use_vertex_colors = bool(len(source_shape.data.vertex_colors)) or particle_colors
     if (ni_texture is None) and use_vertex_colors:
         ni_texture = nif.NiTexturingProperty()
     if ni_wireframe and ni_wireframe.wireframe:
         target_object.display_type = "WIRE"
 
     name = calc_name_from_textures(ni_texture, ctx.options)
-    if apply_existing_material(name, ni_alpha, depth_flags, target_object, ctx.options, use_vertex_colors):
+    if apply_existing_material(name, ni_alpha, depth_flags, target_object, ctx.options, use_vertex_colors, particle_colors):
         return
 
     props_hash = (
         *properties.values(),
+        particle_colors,
         len(source_shape.data.vertex_colors),
-        source_shape.controllers.find_type(nif.NiUVController),
+        source_shape.controllers.find_type(nif.NiUVController) if import_uv_controller else None,
     )
     bl_prop = None
     try:
@@ -72,12 +81,22 @@ def import_material(source_shape, properties, target_object, ctx: ImportMaterial
     if ni_depth is not None:
         bl_prop.use_depth_override = True
         bl_prop.depth_flags = ni_depth.flags
+        if isinstance(source_shape, nif.NiParticles) and not ni_depth.z_buffer_write:
+            bl_prop.material.show_transparent_back = True
     if ni_material:
         create_material_property(bl_prop, ni_material, ctx)
     if ni_stencil:
         create_stencil_property(bl_prop, ni_stencil)
     if ni_texture:
-        create_texturing_property(bl_prop, ni_texture, source_shape, target_object, ctx)
+        create_texturing_property(
+            bl_prop,
+            ni_texture,
+            source_shape,
+            target_object,
+            ctx,
+            particle_colors=particle_colors,
+            import_uv_controller=import_uv_controller,
+        )
     if ni_wireframe:
         create_wireframe_property(target_object, ni_wireframe)
 
@@ -102,19 +121,28 @@ def create_material_property(bl_prop, ni_prop, ctx: ImportMaterialContext) -> No
     import_animation.create_alpha_controller(bl_prop, ni_prop, ctx.animation)
 
 
-def create_texturing_property(bl_prop, ni_prop, source_shape, target_object, ctx: ImportMaterialContext) -> None:
+def create_texturing_property(
+    bl_prop,
+    ni_prop,
+    source_shape,
+    target_object,
+    ctx: ImportMaterialContext,
+    *,
+    particle_colors: bool = False,
+    import_uv_controller: bool = True,
+) -> None:
     for name in nif.NiTexturingProperty.texture_keys:
         create_texturing_property_map(bl_prop, ni_prop, name, target_object, ctx.texture_paths)
 
-    if target_object.data.vertex_colors:
-        bl_prop.vertex_color.layer_name = target_object.data.vertex_colors[0].name
-        bl_prop.create_link(bl_prop.vertex_color, bl_prop.shader, "Color", "Vertex Color")
-        bl_prop.create_link(bl_prop.vertex_color, bl_prop.shader, "Alpha", "Diffuse Alpha")
-        bl_prop.inputs["Use Vertex Colors"].default_value = 1.0
+    if particle_colors:
+        bl_prop.bind_particle_colors()
+    elif target_object.data.vertex_colors:
+        bl_prop.bind_vertex_colors(target_object.data.vertex_colors[0].name)
 
-    for controller in source_shape.controllers:
-        if isinstance(controller, nif.NiUVController):
-            import_animation.create_uv_controller(controller, target_object, ctx.animation)
+    if import_uv_controller:
+        for controller in source_shape.controllers:
+            if isinstance(controller, nif.NiUVController):
+                import_animation.create_uv_controller(controller, target_object, ctx.animation)
 
 
 def create_wireframe_property(target_object, ni_prop) -> None:
@@ -177,6 +205,7 @@ def apply_existing_material(
     target_object,
     options: ImportOptions,
     use_vertex_colors: bool,
+    particle_colors: bool,
 ):
     if not options.use_existing_materials:
         return
@@ -189,8 +218,10 @@ def apply_existing_material(
         except (LookupError, TypeError):
             break
 
+        # A mesh's corner layer and a particle pool's point colors use different shaders.
         if (
             bl_prop.use_vertex_colors == use_vertex_colors
+            and bl_prop.uses_particle_colors == particle_colors
             and bl_prop.exported_depth_flags == depth_flags
             and alpha_matches(bl_prop, ni_alpha)
         ):

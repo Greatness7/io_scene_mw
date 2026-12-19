@@ -2,6 +2,42 @@ from contextlib import contextmanager
 
 import bpy
 
+from .particles import attributes
+
+
+def particle_material(ob):
+    """The active material's Morrowind shader binding, or None for a missing, custom or legacy material."""
+    mat = ob.active_material
+    if mat is None:
+        return None
+    try:
+        prop = mat.mw.validate()
+    except TypeError:
+        return None
+    if prop.needs_upgrade:
+        return None
+    return prop
+
+
+def enable_particle_colors(ob):
+    """Set up a pool's optional color array and connect its Morrowind material."""
+    attributes.ensure_colors(ob)
+    prop = particle_material(ob)
+    if prop is None or prop.uses_particle_colors:
+        return
+
+    # Blender counts the material's own mw.material pointer and the pool's preview node groups as users.
+    # Copy the material only when it is linked from a library or something outside this pool uses it.
+    material = prop.material
+    pool_users = {ob, ob.data, material}
+    pool_users.update(mod.node_group for mod in ob.modifiers if mod.type == "NODES")
+    if material.library or bpy.data.user_map(subset={material})[material] - pool_users:
+        material = material.copy()
+        prop = material.mw
+        ob.active_material = material
+
+    prop.bind_particle_colors()
+
 
 def execute(mesh):
     name = getattr(mesh.active_material, "name", "")
@@ -38,6 +74,12 @@ def create_material(name=""):
     material.mw.reset_nodes()
     material.mw.sync_alpha_state()
     return material
+
+
+def set_particle_depth_defaults(prop):
+    # Overlapping sprites should all contribute in Blender and in Morrowind.
+    prop.material.show_transparent_back = True
+    prop.depth_mode = "TEST_ONLY"
 
 
 def get_base_texture_image(mat):
@@ -140,9 +182,10 @@ def clamp_factor_sockets(tree):
 
 def get_current_mw_shader_tree():
     """Keep stale groups aside until MaterialProperties.upgrade() migrates their users."""
-    tree = bpy.data.node_groups.get("MW Shader")
+    name = "MW Shader"
+    tree = bpy.data.node_groups.get(name)
     if tree and (not tree_has_input(tree, "Alpha Test Function") or not tree_has_input(tree, "Use Vertex Colors")):
-        tree.name = "MW Shader.legacy"
+        tree.name = name + ".legacy"
         tree = None
     if tree is not None:
         clamp_factor_sockets(tree)
@@ -621,7 +664,8 @@ def build_mw_shader_tree():
         vertex_or_material = new_node(tree, 'ShaderNodeMixRGB', (2600, 340), "Diffuse Source")
         links.new(inputs.outputs["Use Vertex Colors"], vertex_or_material.inputs[0])
         links.new(material_color(inputs, "Diffuse Color", (2400, 340)), vertex_or_material.inputs[1])
-        links.new(texture_color(inputs, "Vertex Color", (2400, 295)), vertex_or_material.inputs[2])
+        vertex_color = texture_color(inputs, "Vertex Color", (2400, 295))
+        links.new(vertex_color, vertex_or_material.inputs[2])
 
         # Diffuse = T × V, under Blender lighting.
         diffuse_color = vector_math('MULTIPLY', (2800, 160))
@@ -643,6 +687,7 @@ def build_mw_shader_tree():
         links.new(emissive_color.outputs[0], glow.inputs[0])
         links.new(texture_color(inputs, "Glow Texture", (2800, -330)), glow.inputs[1])
 
+        # Morrowind's worldRoot uses vertex RGB for ambient and diffuse only, even on particles.
         emission = new_node(tree, 'ShaderNodeEmission', (3200, -160))
         links.new(glow.outputs[0], emission.inputs["Color"])
 
@@ -864,6 +909,28 @@ class NodeTreeWrapper:
 
     def create_link(self, src_node, dst_node, src_key=0, dst_key=0):
         return self.links.new(src_node.outputs[src_key], dst_node.inputs[dst_key])
+
+    def bind_vertex_colors(self, layer):
+        """Take diffuse color and opacity from the color layer `layer`."""
+        self.vertex_color.layer_name = layer
+        self.create_link(self.vertex_color, self.shader, "Color", "Vertex Color")
+        self.create_link(self.vertex_color, self.shader, "Alpha", "Diffuse Alpha")
+        self.inputs["Use Vertex Colors"].default_value = 1.0
+
+    def bind_particle_colors(self):
+        """Take diffuse color and opacity from a particle pool's color attribute."""
+        self.bind_vertex_colors(attributes.ATTRIBUTE_COLOR)
+
+    @property
+    def uses_particle_colors(self):
+        """Whether the binding that `bind_particle_colors` makes is still intact."""
+        return bool(
+            self.vertex_color.layer_name == attributes.ATTRIBUTE_COLOR
+            and self.inputs["Use Vertex Colors"].default_value
+            and self.use_vertex_colors
+            and self.opacity_input.is_linked
+            and self.opacity_input.links[0].from_socket == self.vertex_color.outputs["Alpha"]
+        )
 
     def remove_link(self, socket):
         for link in socket.links:

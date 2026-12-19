@@ -18,7 +18,7 @@ from es3 import nif
 from es3.utils.math import ID44, compose, decompose
 
 from .. import nif_switch
-from . import export_animation, export_geometry, export_heads, export_materials, export_skeletons
+from . import export_animation, export_geometry, export_heads, export_materials, export_particles, export_skeletons
 from .bone_axes import export_axis_correction
 from .options import ExportOptions
 from .records import (
@@ -58,6 +58,7 @@ class Exporter:
         self.scene_objects = []
         self.world_matrices = {}
         self.mesh_buffers = {}
+        self.particle_controllers = {}
         # NIF node created for each placement; a multi-material mesh maps to the parent of its shapes
         self.outputs: dict[ExportNode, nif.NiAVObject] = {}
 
@@ -94,6 +95,9 @@ class Exporter:
         creation_schedule = self.build_creation_schedule()
         for job in creation_schedule:
             self.create_job(job)
+
+        # emitter links are pointers, so resolve them only after every output exists
+        self.finalize_particle_emitters()
 
         # switch children and selections, once every real output exists
         self.finalize_switches()
@@ -236,6 +240,8 @@ class Exporter:
         if node.source.type == "EMPTY":
             return self.process_empty(node)
         if node.source.type == "MESH":
+            if node.source.mw.particles.enabled:
+                return self.process_particles(node)
             return self.process_mesh(node)
         if node.source.type == "ARMATURE":
             return self.process_armature(node)
@@ -249,6 +255,17 @@ class Exporter:
 
     def process_mesh(self, node):
         node.role = ExportRole.MESH
+        return True
+
+    def process_particles(self, node):
+        node.role = ExportRole.PARTICLES
+        self.errors.extend(
+            export_particles.validate_object(
+                node.source,
+                self.runtime,
+                extract_keyframe_data=self.options.extract_keyframe_data,
+            )
+        )
         return True
 
     def process_armature(self, node):
@@ -307,7 +324,7 @@ class Exporter:
                     raise RuntimeError("Each exported bone must be owned by exactly one armature creation job")
                 jobs.append(ExportCreationJob(target, target.role, skeleton.bones))
                 scheduled_bones.update(skeleton.bones)
-            elif target.role in (ExportRole.EMPTY, ExportRole.MESH):
+            elif target.role in (ExportRole.EMPTY, ExportRole.MESH, ExportRole.PARTICLES):
                 jobs.append(ExportCreationJob(target, target.role))
             else:
                 raise RuntimeError(f"Unsupported export creation role: {target.role}")
@@ -354,6 +371,21 @@ class Exporter:
             current_scope = current_scope.parent
         raise nif_switch.SwitchError(
             f"Armature '{source.name}' used by '{user_name}' has no unambiguous included occurrence in its collection scope"
+        )
+
+    def get_scoped_emitter(self, source, scope, user_name):
+        current_scope = scope
+        while current_scope is not None:
+            candidates = self.history.get((current_scope, source), ())
+            if len(candidates) == 1:
+                return candidates[0]
+            if len(candidates) > 1:
+                raise nif_switch.SwitchError(
+                    f"Emitter '{source.name}' used by '{user_name}' has {len(candidates)} included occurrences in one scope"
+                )
+            current_scope = current_scope.parent
+        raise nif_switch.SwitchError(
+            f"Emitter '{source.name}' used by '{user_name}' is not included; include it in the export selection"
         )
 
     def is_collider(self, node):
@@ -464,7 +496,8 @@ class Exporter:
         root = nif.NiNode(name=file_name, children=[self.outputs[r] for r in roots])
 
         # if there was only one root and it had no transforms, use it as the file root
-        if len(roots) == 1:
+        # particle geometry needs a parent node, because the engine reads it without a null check
+        if len(roots) == 1 and not isinstance(self.outputs[roots[0]], nif.NiParticles):
             no_transforms = np.allclose(roots[0].matrix_local, ID44, rtol=0, atol=1e-4)
             if no_transforms or self.options.preserve_root_transforms:
                 root = self.outputs[roots[0]]
@@ -477,7 +510,10 @@ class Exporter:
         # if there are controllers but no text keys, we'll wrap in a NiBSAnimationNode
         needs_animation_node = False
 
-        if self.options.export_animations and not self.options.extract_keyframe_data:
+        # particles need the animated flag even when animation export is off, because without it the engine
+        # never updates the controllers of an object placed in a cell
+        has_particles = any(isinstance(node, nif.NiParticles) for node in root.descendants(breadth_first=True))
+        if has_particles or (self.options.export_animations and not self.options.extract_keyframe_data):
             for node in root.descendants(breadth_first=True):
                 if node.extra_datas.find_type(nif.NiTextKeyExtraData):
                     needs_animation_node = False
@@ -531,6 +567,9 @@ class Exporter:
         # outside them, so covering the scene range keeps every loop in step with the Blender timeline.
         # CLAMP controllers already hold their end keys, and keep the range of their own keys.
         for obj in data.objects():
+            # Particle controllers already use the scene range or an explicit independent cycle.
+            if isinstance(obj, nif.NiParticleSystemController):
+                continue
             if isinstance(obj, nif.NiTimeController) and obj.cycle_type != "CLAMP":
                 obj.start_time = min(obj.start_time, self.runtime.frame_start)
                 obj.stop_time = max(obj.stop_time, self.runtime.frame_end)
@@ -546,6 +585,8 @@ class Exporter:
             if buffers is None:
                 raise RuntimeError(f"Mesh '{target.name}' was scheduled without extracted geometry")
             self.create_mesh(target, buffers)
+        elif job.role is ExportRole.PARTICLES:
+            self.create_particles(target)
         elif job.role is ExportRole.ARMATURE:
             self.create_armature(target, job.owned_bones)
         else:
@@ -565,11 +606,13 @@ class Exporter:
             self.warn,
         )
 
-    def create_node(self, node, data=None):
+    def create_node(self, node, data=None, existing_output=None):
         """Create the NIF node of `node` and attach it to its parent's; `data` makes it a shape."""
         mw = node.source.mw
         output: Any
-        if isinstance(data, nif.NiTriShapeData):
+        if existing_output is not None:
+            output = existing_output
+        elif isinstance(data, nif.NiTriShapeData):
             output = nif.NiTriShape(data=data)
         elif (node.scope, node.source) in self.colliders:
             output = nif.RootCollisionNode()
@@ -610,6 +653,26 @@ class Exporter:
             output.matrix = ID44
 
         return output
+
+    def create_particles(self, node):
+        output = export_particles.create_particle(node.source, self.runtime, self.material_context)
+        self.create_node(node, existing_output=output)
+        # A static pool has no controller, so it has no emitter link to resolve.
+        controller = output.controllers.find_type(nif.NiParticleSystemController)
+        if controller is not None:
+            self.particle_controllers[node] = controller
+        return output
+
+    def finalize_particle_emitters(self):
+        # validation refused a controller without an emitter, or with a bone its armature lacks
+        for node, controller in self.particle_controllers.items():
+            prop = node.source.mw.particles
+            # the nearest included occurrence, searching outward from the particle's own collection instance
+            emitter_node = self.get_scoped_emitter(prop.emitter, node.scope, node.name)
+            if prop.emitter_bone:
+                # bones are discovered in their armature's scope, so take the bone of that same occurrence
+                emitter_node = self.get(prop.emitter.pose.bones[prop.emitter_bone], emitter_node.scope)
+            controller.emitter = self.outputs[emitter_node]
 
     def create_armature(self, node, bone_nodes):
         # create root
@@ -740,6 +803,10 @@ def ensure_uniform_scale(node):
         if isinstance(node.source, bpy.types.PoseBone):
             raise nif_switch.SwitchError(
                 f"Bone '{node.name}' has non-uniform scale, which cannot be represented without changing its bind pose"
+            )
+        if node.role is ExportRole.PARTICLES:
+            raise nif_switch.SwitchError(
+                f"Particle object '{node.name}' has non-uniform scale, which is not supported for export"
             )
         if node.source.type == "MESH":
             node.baked_vertex_scale = s

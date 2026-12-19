@@ -3,7 +3,7 @@ import bpy
 from es3.nif.NiAlphaProperty import AlphaBlendFunction, AlphaTestFunction
 from es3.utils.flags import get_bit_field, set_bit_field
 
-from ..nif_shader import NodeTreeWrapper, clamp_factor_sockets, get_current_mw_shader_tree
+from ..nif_shader import NodeTreeWrapper, clamp_factor_sockets, enable_particle_colors, get_current_mw_shader_tree
 
 # the blend, test and no-sort fields of NiAlphaProperty.flags, and the modes a new material starts with:
 # SRC_ALPHA / INV_SRC_ALPHA blending and GREATER testing, both disabled
@@ -366,14 +366,17 @@ class MaterialProperties(bpy.types.PropertyGroup, NodeTreeWrapper):
 
     def set_use_vertex_colors(self, value):
         if value:
-            vc = bpy.context.active_object.data.vertex_colors
-            self.vertex_color.layer_name = (vc.active or vc.new()).name
-            self.links.new(self.vertex_input, self.vertex_color.outputs["Color"])
-            self.links.new(self.opacity_input, self.vertex_color.outputs["Alpha"])
+            ob = bpy.context.active_object
+            if ob.mw.particles.enabled and ob.active_material == self.material:
+                # A pool shows its particle color attribute instead. The setup works on the active material, copying it when shared.
+                enable_particle_colors(ob)
+            else:
+                vc = ob.data.vertex_colors
+                self.bind_vertex_colors((vc.active or vc.new()).name)
         else:
             self.remove_link(self.vertex_input)
             self.remove_link(self.inputs["Diffuse Alpha"])
-        self.inputs["Use Vertex Colors"].default_value = float(value)
+            self.inputs["Use Vertex Colors"].default_value = 0.0
 
     use_vertex_colors: bpy.props.BoolProperty(
         name="Vertex Colors",

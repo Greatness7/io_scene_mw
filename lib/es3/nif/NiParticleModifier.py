@@ -16,7 +16,7 @@ class NiParticleModifier(NiObject):
     controller: NiParticleSystemController | None = None
 
     _refs = (*NiObject._refs, "next")
-    _ptrs = (*NiObject._refs, "controller")
+    _ptrs = (*NiObject._ptrs, "controller")
 
     def load(self, stream: NiBinaryStream) -> None:
         self.next = stream.read_link()

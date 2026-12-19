@@ -1,5 +1,7 @@
 import bpy
 
+from ..particles import attributes
+
 
 class MaterialPanelBase:
     bl_space_type = "PROPERTIES"
@@ -58,7 +60,16 @@ class MaterialPanelSettings(bpy.types.Panel, MaterialSubPanelBase):
         column = self.layout.column(align=True)
 
         # Vertex Colors
-        column.prop(this, "use_vertex_colors")
+        if ob.mw.particles.enabled:
+            # Colors that are on but no longer bound to the pool's color attribute need setting up again.
+            if this.use_vertex_colors and (
+                not this.uses_particle_colors or attributes.ATTRIBUTE_COLOR not in ob.data.attributes
+            ):
+                column.operator("object.mw_particle_enable_colors", icon="COLOR")
+            else:
+                column.prop(this, "use_vertex_colors", text="Particle Colors")
+        else:
+            column.prop(this, "use_vertex_colors")
 
         # Material Colors
         column = self.layout.column(align=True)
@@ -68,7 +79,7 @@ class MaterialPanelSettings(bpy.types.Panel, MaterialSubPanelBase):
 
         # Diffuse Color
         if this.use_vertex_colors:
-            column.prop_search(this.vertex_color, "layer_name", ob.data, "vertex_colors", text="Diffuse Color")
+            self.draw_color_layer(column, this, ob, "Diffuse Color")
         else:
             column.prop(this.diffuse_input, "default_value", text="Diffuse Color")
 
@@ -77,6 +88,16 @@ class MaterialPanelSettings(bpy.types.Panel, MaterialSubPanelBase):
 
         # Emissive Color
         column.prop(this.emissive_input, "default_value", text="Emissive Color")
+
+    @staticmethod
+    def draw_color_layer(column, this, ob, label):
+        if ob.mw.particles.enabled:
+            # Particle RGB and alpha always come from the same point attribute.
+            row = column.row()
+            row.enabled = False
+            row.prop(this.vertex_color, "layer_name", text=label)
+        else:
+            column.prop_search(this.vertex_color, "layer_name", ob.data, "vertex_colors", text=label)
 
     def draw_alpha_section(self, this, ob):
         # Alpha Blend
@@ -97,7 +118,7 @@ class MaterialPanelSettings(bpy.types.Panel, MaterialSubPanelBase):
         column.enabled = this.use_alpha_blend and not this.use_vertex_colors
         #
         if this.use_vertex_colors:
-            column.prop_search(this.vertex_color, "layer_name", ob.data, "vertex_colors", text="Opacity")
+            self.draw_color_layer(column, this, ob, "Opacity")
         else:
             column.prop(this.opacity_input, "default_value", text="Opacity", slider=True)
 

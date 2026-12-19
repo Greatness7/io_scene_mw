@@ -14,6 +14,13 @@ class CreateShader(bpy.types.Operator):
 
     def execute(self, context):
         from .. import nif_shader
+        from ..particles import attributes
 
-        nif_shader.execute(context.active_object)
+        ob = context.active_object
+        prop = nif_shader.execute(ob)
+        if ob.mw.particles.enabled:
+            nif_shader.set_particle_depth_defaults(prop)
+            # A pool that already has a particle color attribute shows it through the new material.
+            if attributes.ATTRIBUTE_COLOR in ob.data.attributes:
+                prop.bind_particle_colors()
         return {"FINISHED"}

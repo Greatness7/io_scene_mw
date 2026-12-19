@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ..utils.math import ZERO3, ZERO4
+from ..utils.math import ONE4, X_AXIS
 from ..utils.typing import *
 
 from .NiAVObject import NiAVObject
@@ -19,8 +19,8 @@ class NiParticleSystemController(NiTimeController):
     declination_variation: float32 = 0.0
     planar_angle: float32 = 0.0  # [0, 2*pi]
     planar_angle_variation: float32 = 0.0
-    initial_normal: NiPoint3 = ZERO3
-    initial_color: NiColorA = ZERO4
+    initial_normal: NiPoint3 = X_AXIS
+    initial_color: NiColorA = ONE4
     initial_size: float32 = 0.0
     emit_start_time: float32 = 0.0
     emit_stop_time: float32 = 0.0
@@ -35,7 +35,7 @@ class NiParticleSystemController(NiTimeController):
     emitter_depth: float32 = 0.0
     emitter: NiAVObject | None = None
     spawn_generations: uint16 = 0
-    spawn_percentage: float32 = 0.0  # [0.0, 1.0]
+    spawn_percentage: float32 = 1.0  # [0.0, 1.0]
     spawn_multiplier: uint16 = 1
     spawned_speed_chaos: float32 = 0.0
     spawned_direction_chaos: float32 = 0.0
@@ -44,7 +44,7 @@ class NiParticleSystemController(NiTimeController):
     emitter_modifier: NiEmitterModifier | None = None
     particle_modifier: NiParticleModifier | None = None
     particle_collider: NiParticleCollider | None = None
-    compute_dynamic_bounding_volume: uint8 = 0
+    static_bound: uint8 = 0
 
     _refs = (*NiTimeController._refs, "emitter_modifier", "particle_modifier", "particle_collider")
     _ptrs = (*NiTimeController._ptrs, "emitter")
@@ -84,7 +84,7 @@ class NiParticleSystemController(NiTimeController):
         self.emitter_modifier = stream.read_link()
         self.particle_modifier = stream.read_link()
         self.particle_collider = stream.read_link()
-        self.compute_dynamic_bounding_volume = stream.read_ubyte()
+        self.static_bound = stream.read_ubyte()
 
     def save(self, stream: NiBinaryStream) -> None:
         super().save(stream)
@@ -121,7 +121,18 @@ class NiParticleSystemController(NiTimeController):
         stream.write_link(self.emitter_modifier)
         stream.write_link(self.particle_modifier)
         stream.write_link(self.particle_collider)
-        stream.write_ubyte(self.compute_dynamic_bounding_volume)
+        stream.write_ubyte(self.static_bound)
+
+    def apply_scale(self, scale: float) -> None:
+        super().apply_scale(scale)
+        self.speed *= scale
+        self.speed_variation *= scale
+        self.emitter_width *= scale
+        self.emitter_height *= scale
+        self.emitter_depth *= scale
+        self.initial_size *= scale
+        for particle in self.particles:
+            particle.velocity *= scale
 
     def apply_time_scale(self, scale: float):
         super().apply_time_scale(scale)

@@ -1,6 +1,7 @@
 import bpy
 
 from .. import nif_node_preview, nif_switch
+from ..particles import graph
 
 
 def get_switch_node(context):
@@ -235,24 +236,55 @@ class ObjectPanel(bpy.types.Panel):
         if ob is None:
             return
         node_type = ob.mw.node_type if ob.type == "EMPTY" else nif_switch.NODE
+        is_particle = ob.type == "MESH" and ob.mw.particles.enabled
         if ob.type == "EMPTY":
             self.layout.prop(ob.mw, "node_type")
         elif ob.type == "MESH":
-            # the same row as an Empty's, locked: a mesh always exports as NiTriShape
+            # the same row as an Empty's, locked: a particle pool exports as its geometry type, any other mesh as NiTriShape
             row = self.layout.row()
             row.enabled = False
-            row.prop(ob.mw, "mesh_node_type")
+            if is_particle:
+                row.prop(ob.mw.particles, "geometry_type", text="Node Type")
+            else:
+                row.prop(ob.mw, "mesh_node_type")
         self.draw_flags(ob, node_type)
 
         if node_type == nif_node_preview.BILLBOARD:
             self.draw_options(context, self.layout)
-        if nif_switch.is_switch_node(ob):
+        if is_particle:
+            self.draw_particles(ob)
+        elif nif_switch.is_switch_node(ob):
             self.draw_switch_node(context, ob)
         elif nif_switch.is_lod(ob):
             self.draw_lod(context, ob)
         elif nif_switch.is_null_slot(ob):
             for problem in nif_switch.null_slot_problems(ob, nif_switch.scene_objects(context.scene)):
                 self.layout.label(text=problem, icon="ERROR")
+
+    def draw_particles(self, ob):
+        from ..particles import diagnostics, preview
+        from .particle_nodes import draw_preview_controls
+
+        # one button opens the editor, and becomes the diagnostics summary when there are problems
+        text, icon, has_errors = diagnostics.summary(diagnostics.collect(ob))
+        box = self.layout.box()
+        header = box.split(factor=0.4)
+        header.label(text="Particles")
+        button = header.row()
+        button.alert = has_errors
+        if text:
+            button.operator("object.mw_particle_editor", text=f"Open Editor ({text})", icon=icon).show_issues = True
+        else:
+            button.operator("object.mw_particle_editor", text="Open Editor", icon="NODETREE")
+
+        if preview.SUPPORTED:
+            split = box.split(factor=0.4)
+            labels = split.column()
+            labels.alignment = "RIGHT"
+            labels.label(text="Preview")
+            draw_preview_controls(split.column(), ob)
+        else:
+            box.label(text=preview.VERSION_WARNING, icon="INFO")
 
     def draw_flags(self, ob, node_type):
         # label-left property split, as in the Transform panel
@@ -387,6 +419,36 @@ class ObjectPanel(bpy.types.Panel):
                 line.operator(LODRemoveRange.bl_idname, text="", icon="X").index = index
 
 
+class ParticleSourcePanel(bpy.types.Panel):
+    bl_idname = "OBJECT_PT_MW_ParticleSource"
+    bl_parent_id = ObjectPanel.bl_idname
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "object"
+    bl_label = "Particle Source"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return graph.particle_object(context) is not None
+
+    def draw(self, context):
+        ob = context.active_object
+        prop = ob.mw.particles
+        column = self.layout.column()
+        column.use_property_split = True
+        column.use_property_decorate = False
+        column.enabled = False
+        column.label(text=f"Max Particles · {len(ob.data.vertices)}")
+        column.prop(prop, "num_particles")
+        column.prop(prop, "data_num_active")
+        column.prop(prop, "has_sizes")
+        if prop.controller_present:
+            column.prop(prop, "controller_type", text="Controller")
+            column.prop(prop, "num_active")
+            column.prop(prop, "particle_record_count")
+
+
 class ObjectRawFlagsPanel(bpy.types.Panel):
     bl_idname = "OBJECT_PT_MW_ObjectRawFlagsPanel"
     bl_parent_id = ObjectPanel.bl_idname
@@ -400,3 +462,9 @@ class ObjectRawFlagsPanel(bpy.types.Panel):
         ob = context.active_object
         if ob is not None:
             self.layout.prop(ob.mw, "object_flags")
+            if ob.mw.particles.enabled and ob.mw.particles.controller_present:
+                prop = ob.mw.particles
+                self.layout.prop(prop, "controller_flags")
+                flags = graph.timing(prop, context.scene).controller_flags
+                if flags != prop.controller_flags:
+                    self.layout.label(text=f"Default timing exports flags {flags}", icon="INFO")

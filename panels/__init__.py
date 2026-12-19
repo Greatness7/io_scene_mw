@@ -28,6 +28,7 @@ from .object_panel import (
     OBJECT_MT_mw_lod_range,
     ObjectPanel,
     ObjectRawFlagsPanel,
+    ParticleSourcePanel,
     SwitchAddNullSlot,
     SwitchRemoveNullSlot,
     SwitchNodeSetActive,
@@ -59,6 +60,7 @@ classes = (
     LODSortByDistance,
     OBJECT_MT_mw_lod_range,
     ObjectPanel,
+    ParticleSourcePanel,
     ObjectRawFlagsPanel,
 )
 

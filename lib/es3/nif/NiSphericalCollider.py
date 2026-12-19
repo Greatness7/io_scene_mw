@@ -20,3 +20,8 @@ class NiSphericalCollider(NiParticleCollider):
         super().save(stream)
         stream.write_float(self.radius)
         stream.write_floats(self.position)
+
+    def apply_scale(self, scale: float) -> None:
+        super().apply_scale(scale)
+        self.position *= scale
+        self.radius *= scale

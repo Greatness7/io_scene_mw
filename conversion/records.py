@@ -16,6 +16,7 @@ MaterialT = TypeVar("MaterialT")
 class ImportRole(Enum):
     EMPTY = auto()
     MESH = auto()
+    PARTICLES = auto()
     ARMATURE = auto()
     BONE = auto()
     PRUNED = auto()
@@ -77,6 +78,7 @@ class ImportCreationJob:
 class ExportRole(Enum):
     EMPTY = auto()
     MESH = auto()
+    PARTICLES = auto()
     ARMATURE = auto()
     BONE = auto()
     UNSUPPORTED = auto()

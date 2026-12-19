@@ -60,5 +60,10 @@ class NiParticleBomb(NiParticleModifier):
     def apply_time_scale(self, scale: float):
         super().apply_time_scale(scale)
         self.duration *= scale
-        self.delta_v *= scale
         self.start_time *= scale
+
+    def apply_scale(self, scale: float) -> None:
+        super().apply_scale(scale)
+        self.position *= scale
+        self.decay *= scale
+        self.delta_v *= scale

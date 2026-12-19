@@ -39,3 +39,9 @@ class NiGravity(NiParticleModifier):
         stream.write_int(self.force_type)
         stream.write_floats(self.position)
         stream.write_floats(self.direction)
+
+    def apply_scale(self, scale: float) -> None:
+        super().apply_scale(scale)
+        self.position *= scale
+        self.strength *= scale
+        self.decay /= scale

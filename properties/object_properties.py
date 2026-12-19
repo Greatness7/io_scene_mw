@@ -2,6 +2,8 @@ import bpy
 
 from .. import nif_node_preview, nif_switch
 from ..nif_switch import LOD_NO_LIMIT
+from .flags import flag_bit, flag_field
+from .particle_properties import ParticleSystemProperties
 
 
 def poll_switch_child(self, ob):
@@ -20,30 +22,6 @@ def update_node_type(self, context):
     ob = self.id_data
     if nif_switch.is_lod(ob):
         nif_switch.ensure_lod_rows(ob, nif_switch.ordered_children(ob))
-
-
-def flag_bit(mask, name, description, forced=None):
-    """A checkbox view of one bit of `object_flags`; `forced(self)` true means export sets the bit regardless."""
-
-    def get(self):
-        return (self.object_flags & mask) != 0 or (forced is not None and forced(self))
-
-    def set_(self, value):
-        self.object_flags = (self.object_flags | mask) if value else (self.object_flags & ~mask)
-
-    return bpy.props.BoolProperty(name=name, description=description, get=get, set=set_, options=set())
-
-
-def flag_field(mask, shift, name, description, items):
-    """A dropdown view of a multi-bit field of `object_flags`; item numbers are the field's values."""
-
-    def get(self):
-        return (self.object_flags & mask) >> shift
-
-    def set_(self, value):
-        self.object_flags = (self.object_flags & ~mask) | (value << shift)
-
-    return bpy.props.EnumProperty(name=name, description=description, items=items, get=get, set=set_, options=set())
 
 
 def update_lod_near(self, context):
@@ -89,6 +67,11 @@ class LODRange(bpy.types.PropertyGroup):
 
 
 class ObjectProperties(bpy.types.PropertyGroup):
+    particles: bpy.props.PointerProperty(type=ParticleSystemProperties)
+
+    # The authored effect chains live here, independently of the generated preview modifiers.
+    particle_tree: bpy.props.PointerProperty(type=bpy.types.NodeTree)
+
     node_type: bpy.props.EnumProperty(
         name="Node Type",
         description="The NIF node type this Empty exports as",

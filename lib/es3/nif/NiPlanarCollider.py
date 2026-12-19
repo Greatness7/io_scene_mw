@@ -35,3 +35,10 @@ class NiPlanarCollider(NiParticleCollider):
         stream.write_floats(self.y_axis)
         stream.write_floats(self.normal)
         stream.write_float(self.distance)
+
+    def apply_scale(self, scale: float) -> None:
+        super().apply_scale(scale)
+        self.position *= scale
+        self.distance *= scale
+        self.width *= scale
+        self.height *= scale
